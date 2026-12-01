@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quick Parcel Tracker</title>
+  <script src="https://tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen p-6">
+
+  <div class="max-w-xl mx-auto">
+    <h1 class="text-3xl font-bold text-slate-900 mb-1">📦 Quick Parcel Tracker</h1>
+    <p class="text-slate-600 mb-6">Auto-detects UK & global couriers. Old lookups auto-delete after 30 days.</p>
+
+    <!-- Add Parcel Form -->
+    <form id="trackForm" class="space-y-3 mb-6 bg-white p-5 rounded-xl shadow-sm border border-slate-200">
+      <input 
+        type="text" 
+        id="labelInput" 
+        placeholder="Item label (e.g., New Headphones)" 
+        class="w-full p-3 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+      >
+      <div class="flex gap-2">
+        <input 
+          type="text" 
+          id="trackingInput" 
+          placeholder="Tracking number (e.g., SM412734194GB)" 
+          class="flex-1 p-3 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          required
+        >
+        <button 
+          type="submit" 
+          class="bg-blue-600 hover:bg-blue-700 text-white font-semibold px-6 py-3 rounded-lg transition"
+        >
+          Save
+        </button>
+      </div>
+    </form>
+
+    <!-- Cleanup Controls -->
+    <div id="controlsBar" class="hidden flex items-center justify-between text-xs text-slate-500 mb-3 px-1">
+      <span id="parcelCount">0 saved parcels</span>
+      <div class="space-x-3">
+        <button type="button" onclick="cleanOldParcels(14)" class="hover:text-blue-600 underline">
+          Clean &gt; 14 days old
+        </button>
+        <button type="button" onclick="clearAllParcels()" class="hover:text-red-600 underline">
+          Clear all
+        </button>
+      </div>
+    </div>
+
+    <!-- Saved Parcels List -->
+    <div id="parcelList" class="space-y-3"></div>
+  </div>
+
+  <script>
+    const AUTO_EXPIRE_DAYS = 30;
+    const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+    function buildPathUrl(base, pathPrefix, trackingNum) {
+      const url = new URL(base);
+      url.pathname = pathPrefix + encodeURIComponent(trackingNum);
+      return url.toString();
+    }
+
+    function buildQueryUrl(base, paramName, trackingNum) {
+      const url = new URL(base);
+      url.searchParams.set(paramName, trackingNum);
+      return url.toString();
+    }
+
+    const CARRIERS = [
+      { 
+        name: 'Parcelforce', 
+        regex: /^(EA|EB|EC|ED|EE|CP)\d{9}GB$/i, 
+        getUrl: (n) => buildQueryUrl('https://parcelforce.com', 'trackNumber', n)
+      },
+      { 
+  name: 'Royal Mail', 
+  regex: /^[A-Z]{2}\d{9}GB$/i, 
+  getUrl: (n) => buildQueryUrl('https://www.royalmail.com/track-your-item', 'trackNumber', n)
+},
+      { 
+        name: 'Evri (Hermes)', 
+        regex: /^(H00|C00|\d{16}$)/i, 
+        getUrl: (n) => buildPathUrl('https://evri.com', '/track/parcel/', n)
+      },
+      { 
+        name: 'DPD UK', 
+        regex: /^\d{14}$/, 
+        getUrl: (n) => buildQueryUrl('https://dpd.co.uk', 'parcelCode', n)
+      },
+      { 
+        name: 'Amazon Shipping / UK Courier', 
+        regex: /^UK\d{10}$/i, 
+        getUrl: (n) => buildPathUrl('https://parcelsapp.com', '/en/tracking/', n)
+      },
+      { 
+        name: 'UPS', 
+        regex: /^1Z[0-9A-Z]{16}$/i, 
+        getUrl: (n) => buildQueryUrl('https://ups.com', 'tracknum', n)
+      },
+      { 
+        name: 'FedEx', 
+        regex: /^(\d{12}|\d{15}|\d{20})$/, 
+        getUrl: (n) => buildQueryUrl('https://fedex.com', 'trknbr', n)
+      },
+      { 
+        name: 'DHL Express', 
+        regex: /^\d{10}$/, 
+        getUrl: (n) => buildQueryUrl('https://dhl.com', 'tracking-id', n)
+      }
+    ];
+
+    const form = document.getElementById('trackForm');
+    const list = document.getElementById('parcelList');
+    const controlsBar = document.getElementById('controlsBar');
+    const parcelCount = document.getElementById('parcelCount');
+
+    let parcels = JSON.parse(localStorage.getItem('savedParcels') || '[]');
+
+    function saveToStorage() {
+      localStorage.setItem('savedParcels', JSON.stringify(parcels));
+    }
+
+    function cleanOldParcels(maxDays) {
+      const cutoff = Date.now() - (maxDays * MS_PER_DAY);
+      const beforeCount = parcels.length;
+      
+      parcels = parcels.filter(p => {
+        if (!p.addedAt) return true;
+        return p.addedAt >= cutoff;
+      });
+
+      if (parcels.length !== beforeCount) {
+        saveToStorage();
+        render();
+      }
+    }
+
+    function clearAllParcels() {
+      if (confirm('Remove all saved tracking numbers?')) {
+        parcels = [];
+        saveToStorage();
+        render();
+      }
+    }
+
+    function detectCarrier(num) {
+      const clean = num.replace(/\s+/g, '').toUpperCase();
+      const match = CARRIERS.find(c => c.regex.test(clean));
+      return match 
+        ? { name: match.name, url: match.getUrl(clean) }
+        : { name: 'Universal Lookup (ParcelsApp)', url: buildPathUrl('https://parcelsapp.com', '/en/tracking/', clean) };
+    }
+
+    function formatAge(timestamp) {
+      if (!timestamp) return 'Saved earlier';
+      const days = Math.floor((Date.now() - timestamp) / MS_PER_DAY);
+      if (days === 0) return 'Added today';
+      if (days === 1) return 'Added yesterday';
+      return 'Added ' + days + ' days ago';
+    }
+
+    window.copyNumber = (num) => {
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(num).catch(() => {});
+      }
+    };
+
+    function render() {
+      if (parcels.length === 0) {
+        controlsBar.classList.add('hidden');
+        list.innerHTML = '<p class="text-center text-slate-400 text-sm py-8">No parcels tracked yet. Add a tracking number above.</p>';
+        return;
+      }
+
+      controlsBar.classList.remove('hidden');
+      parcelCount.textContent = parcels.length + (parcels.length === 1 ? ' saved parcel' : ' saved parcels');
+
+      list.innerHTML = parcels.map((p, index) => {
+        const carrier = detectCarrier(p.number);
+        const ageText = formatAge(p.addedAt);
+
+        return `
+          <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 flex items-center justify-between">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-bold uppercase text-blue-600">${carrier.name}</span>
+                <span class="text-xs text-slate-400">&bull; ${ageText}</span>
+              </div>
+              <h2 class="font-bold text-slate-900">${p.label || 'Parcel'}</h2>
+              <p class="text-sm text-slate-500 font-mono">${p.number}</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <a href="${carrier.url}" target="_blank" rel="noopener" 
+                 onclick="copyNumber('${p.number}')"
+                 class="bg-slate-900 hover:bg-slate-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition">
+                Track ↗
+              </a>
+              <button type="button" onclick="removeParcel(${index})" class="text-slate-400 hover:text-red-500 px-2 py-1 text-lg" title="Delete">
+                &times;
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    window.removeParcel = (index) => {
+      parcels.splice(index, 1);
+      saveToStorage();
+      render();
+    };
+
+    window.cleanOldParcels = cleanOldParcels;
+    window.clearAllParcels = clearAllParcels;
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const number = document.getElementById('trackingInput').value.trim().toUpperCase();
+      const label = document.getElementById('labelInput').value.trim();
+      
+      parcels.unshift({ 
+        number: number, 
+        label: label, 
+        addedAt: Date.now() 
+      });
+      
+      saveToStorage();
+      form.reset();
+      render();
+    });
+
+    cleanOldParcels(AUTO_EXPIRE_DAYS);
+    render();
+  </script>
+</body>
+</html>
